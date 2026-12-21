@@ -34,6 +34,7 @@ TOKEN = ""  # set in main; scrubbed from anything logged or printed
 API = ""
 LOG = HERE / "post_log.csv"
 POSTED_LIST = None  # set from POSTED_LIST in the env file; the cloud run keeps its memory of posted clips there
+BACKLOG = None  # set from BACKLOG in the env file: missed posts to retry first
 
 
 def read_env(path):
@@ -173,8 +174,8 @@ def cleanup_release(release, clips_dir):
     repo, tag, names = release_assets(release)
     names = [n for n in names if Path(n).suffix in CLIP_EXTS]  # only clip files; any other asset (e.g. code) is never deleted
     posted = posted_stems(clips_dir)
-    if not names or any(Path(n).stem not in posted for n in names):
-        return
+    if not names or read_backlog() or any(Path(n).stem not in posted for n in names):
+        return  # the backlog still needs the release's files
     for n in names:
         gh("release", "delete-asset", tag, n, "-R", repo, "-y")
     log("-", "release_emptied", f"all {len(names)} files posted; deleted from {release}")
@@ -199,6 +200,85 @@ def wait_ready(container):
     raise RuntimeError("processing timed out")
 
 
+def clip_caption(mp4):
+    return re.sub(r"(?mi)^license:.*\n?", "", caption_file(mp4).read_text(encoding="utf-8")).strip()
+
+
+def reel_params(mp4, repo):
+    """Host the clip (and cover) publicly and return the Instagram container parameters."""
+    cover = mp4.with_suffix(".jpg")
+    urls = host([mp4] + ([cover] if cover.exists() else []), repo)
+    params = dict(media_type="REELS", video_url=urls[0], caption=clip_caption(mp4), share_to_feed="true")
+    if len(urls) > 1:
+        params["cover_url"] = urls[1]
+    return params
+
+
+# Backlog: posts that missed one destination (YouTube limit, an unlinked Instagram account).
+# Each line is "<target> <clip>", target = "youtube" or an Instagram account ID. Each run does one
+# backlog item before any new clip, so missed posts catch up first.
+def read_backlog():
+    if not (BACKLOG and BACKLOG.exists()):
+        return []
+    return [tuple(l.split(None, 1)) for l in BACKLOG.read_text(encoding="utf-8").splitlines() if l.strip()]
+
+
+def write_backlog(items):
+    BACKLOG.write_text("".join(f"{t} {s}\n" for t, s in items), encoding="utf-8")
+
+
+def add_backlog(target, stem):
+    if BACKLOG and (target, stem) not in read_backlog():
+        write_backlog(read_backlog() + [(target, stem)])
+
+
+def fetch_clip(stem, clips_dir, release):
+    """A posted clip's files: from posted/ on the laptop, else downloaded again from the release."""
+    local = clips_dir / "posted" / f"{stem}.mp4"
+    if local.exists():
+        return local
+    if not release:
+        raise RuntimeError(f"{stem}: files not found")
+    repo, tag, names = release_assets(release)
+    wanted = [stem + e for e in CLIP_EXTS if stem + e in names]
+    if f"{stem}.mp4" not in wanted:
+        raise RuntimeError(f"{stem}: not in the release")
+    dest = clips_dir / "backlog"
+    dest.mkdir(parents=True, exist_ok=True)
+    gh("release", "download", tag, "-R", repo, "-D", str(dest), "--clobber", *[a for n in wanted for a in ("-p", n)])
+    return dest / f"{stem}.mp4"
+
+
+def do_backlog(env, clips_dir, release):
+    """Post one backlog item; a destination that fails is skipped for the rest of this run."""
+    items, blocked = read_backlog(), set()
+    for target, stem in items:
+        if target in blocked:
+            continue
+        try:
+            if target != "youtube":
+                api("GET", target, fields="id")  # cheap check that the account is reachable before downloading
+            mp4 = fetch_clip(stem, clips_dir, release)
+            if target == "youtube":
+                import youtube
+                done = youtube.upload(env["YT_CHANNEL"], mp4, clip_caption(mp4),
+                                      env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
+                log(mp4.name, "youtube_posted", done)
+            else:
+                cid = api("POST", f"{target}/media", **reel_params(mp4, env["GITHUB_REPO"]))["id"]
+                status = wait_ready(cid)
+                if status != "FINISHED":
+                    raise RuntimeError(f"processing {status}")
+                log(mp4.name, f"posted@{target}", api("POST", f"{target}/media_publish", creation_id=cid)["id"])
+        except Exception as e:
+            log(f"{stem}.mp4", f"backlog_error@{target}", e)
+            blocked.add(target)
+            continue
+        write_backlog([i for i in read_backlog() if i != (target, stem)])
+        return True
+    return False
+
+
 def post(env, ig, dry_run):
     clips_dir = Path(env["CLIPS_DIR"])
     release = env.get("GITHUB_RELEASE")  # owner/repo:tag
@@ -207,21 +287,21 @@ def post(env, ig, dry_run):
             sync_release(release, clips_dir)
         except Exception as e:
             log("-", "sync_error", e)  # still post whatever is already queued
+    if dry_run and read_backlog():
+        print(f"backlog first ({len(read_backlog())} items), next: {' '.join(read_backlog()[0])}")
+    if not dry_run and do_backlog(env, clips_dir, release):
+        return
     mp4 = next_clip(clips_dir)
     if not mp4:
         log("-", "queue_empty")
         return
-    caption = re.sub(r"(?mi)^license:.*\n?", "", caption_file(mp4).read_text(encoding="utf-8")).strip()
+    caption = clip_caption(mp4)
     cover = mp4.with_suffix(".jpg")
-    files = [mp4] + ([cover] if cover.exists() else [])
     if dry_run:
         print(f"next: {mp4.name}\ncover: {cover.exists()}\ncaption:\n{caption}")
         return
     try:
-        urls = host(files, env["GITHUB_REPO"])
-        params = dict(media_type="REELS", video_url=urls[0], caption=caption, share_to_feed="true")
-        if len(urls) > 1:
-            params["cover_url"] = urls[1]
+        params = reel_params(mp4, env["GITHUB_REPO"])
         container = api("POST", f"{ig}/media", **params)["id"]
         # Extra accounts get the same reel; their containers process alongside the main one.
         extra = {}
@@ -230,6 +310,7 @@ def post(env, ig, dry_run):
                 extra[other] = api("POST", f"{other}/media", **params)["id"]
             except RuntimeError as e:
                 log(mp4.name, f"error@{other}", e)
+                add_backlog(other, mp4.stem)
         status = wait_ready(container)
         if status != "FINISHED":
             log(mp4.name, "rejected", status)
@@ -248,6 +329,7 @@ def post(env, ig, dry_run):
             log(mp4.name, f"posted@{other}", api("POST", f"{other}/media_publish", creation_id=cid)["id"])
         except Exception as e:
             log(mp4.name, f"error@{other}", e)
+            add_backlog(other, mp4.stem)
     if env.get("YT_CHANNEL"):  # YouTube failures (quota, auth) are logged but never block Instagram
         try:
             import youtube
@@ -255,6 +337,7 @@ def post(env, ig, dry_run):
             log(mp4.name, "youtube_posted", vid)
         except Exception as e:
             log(mp4.name, "youtube_error", e)
+            add_backlog("youtube", mp4.stem)
     move(mp4, "posted")
     if POSTED_LIST:
         with POSTED_LIST.open("a", encoding="utf-8") as f:
@@ -271,7 +354,7 @@ def show(obj):
 
 
 def main():
-    global TOKEN, API, LOG, POSTED_LIST
+    global TOKEN, API, LOG, POSTED_LIST, BACKLOG
     p = argparse.ArgumentParser()
     p.add_argument("--account", required=True, help="name of the .env.<account> file")
     p.add_argument("command", nargs="?", default="post")
@@ -289,6 +372,7 @@ def main():
     API = f"https://{env.get('IG_API_HOST') or ('graph.instagram.com' if instagram_login else 'graph.facebook.com')}/{VERSION}"
     LOG = HERE / f"post_log.{a.account}.csv"
     POSTED_LIST = HERE / env["POSTED_LIST"] if env.get("POSTED_LIST") else None
+    BACKLOG = HERE / env["BACKLOG"] if env.get("BACKLOG") else None
     if instagram_login and a.command == "post" and not a.dry_run:
         refresh_ig_token(acct_file if "IG_TOKEN" in acct else HERE / ".env", HERE / f".token_refreshed.{a.account}")
 

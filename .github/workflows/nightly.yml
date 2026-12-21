@@ -1,6 +1,6 @@
 # Nightly reel posting in the cloud: one clip every 2.5 minutes for 2 hours from 9pm IST,
-# to theunknownreel2025 and YouTube (theunknownfeed2026 is off until it is re-linked to the Meta token;
-# to restore: IG_USER_ID=17841471857992481 plus ALSO_IG_USER_IDS=17841458073327980). posted.txt remembers what has gone out.
+# to theunknownreel2025, theunknownfeed2026 and YouTube. Anything a destination misses (YouTube's daily limit,
+# theunknownfeed2026 while it is unlinked from the Meta token) goes to backlog.txt and is posted first next time. posted.txt remembers what has gone out.
 name: nightly-reels
 on:
   schedule:
@@ -41,6 +41,8 @@ jobs:
           printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
           cat > .env.cloud <<'EOF'
           IG_USER_ID=17841458073327980
+          ALSO_IG_USER_IDS=17841471857992481
+          BACKLOG=backlog.txt
           CLIPS_DIR=clips
           YT_CHANNEL=TheUnknownFeed2026
           GITHUB_RELEASE=Sreedharpallerla/Clippers:review
@@ -66,8 +68,8 @@ jobs:
             now=$(date +%s); slot=$((start + i * 150))
             [ "$slot" -gt "$now" ] && sleep $((slot - now))
             python post_reel.py --account cloud || true
-            if ! git diff --quiet posted.txt; then
-              git commit -qm "posted $(tail -1 posted.txt)" posted.txt && git push -q origin HEAD:main
+            if ! git diff --quiet posted.txt backlog.txt; then
+              git commit -qm "posted $(tail -1 posted.txt)" posted.txt backlog.txt && git push -q origin HEAD:main
             fi
             tail -1 post_log.cloud.csv | grep -q queue_empty && break
           done
