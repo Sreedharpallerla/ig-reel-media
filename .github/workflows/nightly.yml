@@ -1,5 +1,6 @@
 # Nightly reel posting in the cloud: one clip every 2.5 minutes for 2 hours from 9pm IST,
-# to both Instagram accounts and YouTube. posted.txt remembers what has gone out.
+# to theunknownreel2025 and YouTube (theunknownfeed2026 is off until it is re-linked to the Meta token;
+# to restore: IG_USER_ID=17841471857992481 plus ALSO_IG_USER_IDS=17841458073327980). posted.txt remembers what has gone out.
 name: nightly-reels
 on:
   schedule:
@@ -39,8 +40,7 @@ jobs:
         run: |
           printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
           cat > .env.cloud <<'EOF'
-          IG_USER_ID=17841471857992481
-          ALSO_IG_USER_IDS=17841458073327980
+          IG_USER_ID=17841458073327980
           CLIPS_DIR=clips
           YT_CHANNEL=TheUnknownFeed2026
           GITHUB_RELEASE=Sreedharpallerla/Clippers:review
