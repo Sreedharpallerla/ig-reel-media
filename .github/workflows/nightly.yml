@@ -1,0 +1,80 @@
+# Nightly reel posting in the cloud: one clip every 2.5 minutes for 2 hours from 9pm IST,
+# to both Instagram accounts and YouTube. posted.txt remembers what has gone out.
+name: nightly-reels
+on:
+  schedule:
+    - cron: "30 15 * * *"   # 15:30 UTC = 9:00pm IST (GitHub may start it a few minutes late)
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check the connection and show the next clip (posts nothing)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-reels
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      GH_TOKEN: ${{ secrets.CLIPPERS_TOKEN }}   # reads the private Clippers release, pushes media to this repo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -q -r requirements.txt
+
+      - name: Write config from secrets
+        env:
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          YT_TOKEN: ${{ secrets.YT_TOKEN }}
+        run: |
+          printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
+          cat > .env.cloud <<'EOF'
+          IG_USER_ID=17841471857992481
+          ALSO_IG_USER_IDS=17841458073327980
+          CLIPS_DIR=clips
+          YT_CHANNEL=TheUnknownFeed2026
+          GITHUB_RELEASE=Sreedharpallerla/Clippers:review
+          POSTED_LIST=posted.txt
+          EOF
+          printf '%s' "$YT_TOKEN" > yt_token.TheUnknownFeed2026.json
+          mkdir -p clips
+
+      - name: Dry run
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: |
+          python post_reel.py --account cloud check
+          python youtube.py check TheUnknownFeed2026
+          python post_reel.py --account cloud post --dry-run
+
+      - name: Post every 2.5 minutes for 2 hours
+        if: github.event_name == 'schedule' || !inputs.dry_run
+        run: |
+          git config user.name reel-bot
+          git config user.email reel-bot@users.noreply.github.com
+          start=$(date +%s)
+          for i in $(seq 0 48); do
+            now=$(date +%s); slot=$((start + i * 150))
+            [ "$slot" -gt "$now" ] && sleep $((slot - now))
+            python post_reel.py --account cloud || true
+            if ! git diff --quiet posted.txt; then
+              git commit -qm "posted $(tail -1 posted.txt)" posted.txt && git push -q origin HEAD:main
+            fi
+            tail -1 post_log.cloud.csv | grep -q queue_empty && break
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: post-log
+          path: post_log.cloud.csv
+          if-no-files-found: ignore
