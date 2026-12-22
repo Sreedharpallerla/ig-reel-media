@@ -1,13 +1,12 @@
-# Nightly reel posting in the cloud: one post every 20 minutes for 2 hours from 9pm IST (slower pace after
-# both Instagram accounts lost API access following fast bursts),
-# to theunknownreel2025, theunknownfeed2026 and YouTube. Anything a destination misses (YouTube's daily limit,
-# theunknownfeed2026 while it is unlinked from the Meta token) goes to backlog.txt and is posted first next time. posted.txt remembers what has gone out.
+# Daily reel posting in the cloud: one post every 5 minutes from 5pm to 9pm IST, to theunknownfeed2026,
+# theunknownreel2025 and YouTube. Anything a destination misses (YouTube's daily limit, an account unlinked from
+# the Meta token) goes to backlog.txt and is posted first next time. posted.txt remembers what has gone out.
 name: nightly-reels
 on:
   schedule:
-    # Four 2-hour windows a day: 9am, 1pm, 5pm and 9pm IST (03:30/07:30/11:30/15:30 UTC). GitHub may start late;
-    # if a window is still running, the next one waits for it.
-    - cron: "30 3,7,11,15 * * *"
+    # One window a day: 5:00-9:00pm IST (11:30-15:30 UTC), a post every 5 minutes. GitHub may start late;
+    # the window still ends at 9pm.
+    - cron: "30 11 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,7 +23,7 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 270
     env:
       GH_TOKEN: ${{ secrets.CLIPPERS_TOKEN }}   # reads the private Clippers release, pushes media to this repo
     steps:
@@ -62,14 +61,19 @@ jobs:
           python youtube.py check TheUnknownFeed2026
           python post_reel.py --account cloud post --dry-run
 
-      - name: Post every 20 minutes for 2 hours
+      - name: Post every 5 minutes until 9pm IST
         if: github.event_name == 'schedule' || !inputs.dry_run
         run: |
           git config user.name reel-bot
           git config user.email reel-bot@users.noreply.github.com
           start=$(date +%s)
-          for i in $(seq 0 6); do   # 7 slots: 9:00, 9:20 ... 11:00pm
-            now=$(date +%s); slot=$((start + i * 1200))
+          # Scheduled runs stop at 9pm IST (15:30 UTC); manual runs last 4 hours.
+          if [ "${{ github.event_name }}" = "schedule" ]; then end=$(date -u -d "today 15:30" +%s); else end=$((start + 14400)); fi
+          i=0
+          while :; do
+            slot=$((start + i * 300)); i=$((i + 1))
+            [ "$slot" -ge "$end" ] && break
+            now=$(date +%s)
             [ "$slot" -gt "$now" ] && sleep $((slot - now))
             python post_reel.py --account cloud || true
             if ! git diff --quiet posted.txt backlog.txt; then
