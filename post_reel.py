@@ -222,6 +222,33 @@ def wait_ready(container, token=None):
     raise RuntimeError("processing timed out")
 
 
+def yt_upload(env, mp4, caption):
+    """YouTube upload: through Zernio when ZERNIO_API_KEY is set, else the YouTube API directly (youtube.py)."""
+    key = env.get("ZERNIO_API_KEY")
+    if not key:
+        import youtube
+        return youtube.upload(env["YT_CHANNEL"], mp4, caption, env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
+    cover = mp4.with_suffix(".jpg")
+    urls = host([mp4] + ([cover] if cover.exists() else []), env["GITHUB_REPO"])
+    media = {"type": "video", "url": urls[0], **({"thumbnail": urls[1]} if len(urls) > 1 else {})}
+    body = {"content": caption[:5000], "mediaItems": [media], "publishNow": True,
+            "platforms": [{"platform": "youtube", "accountId": env["ZERNIO_YT_ACCOUNT"],
+                           "platformSpecificData": {"title": caption.splitlines()[0][:100] if caption else mp4.stem,
+                                                    "visibility": "public",
+                                                    "madeForKids": env.get("YT_MADE_FOR_KIDS", "").lower() == "true"}}]}
+    req = urllib.request.Request("https://zernio.com/api/v1/posts", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:  # publishNow uploads during the request
+            post = json.load(r)["post"]
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"zernio {e.code} {e.read().decode(errors='replace')[:500]}".replace(key, "<key>")) from None
+    p = post["platforms"][0]
+    if p.get("status") != "published":
+        raise RuntimeError(f"zernio {p.get('status')}: {p.get('errorCategory')} {p.get('errorMessage')}")
+    return p.get("platformPostUrl") or post.get("_id")
+
+
 def clip_caption(mp4):
     return re.sub(r"(?mi)^license:.*\n?", "", caption_file(mp4).read_text(encoding="utf-8")).strip()
 
@@ -283,10 +310,7 @@ def do_backlog(env, clips_dir, release):
                 api("GET", target, _token=tok, fields="id")  # cheap check that the account is reachable before downloading
             mp4 = fetch_clip(stem, clips_dir, release)
             if target == "youtube":
-                import youtube
-                done = youtube.upload(env["YT_CHANNEL"], mp4, clip_caption(mp4),
-                                      env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
-                log(mp4.name, "youtube_posted", done)
+                log(mp4.name, "youtube_posted", yt_upload(env, mp4, clip_caption(mp4)))
             else:
                 cid = api("POST", f"{target}/media", _token=tok, **reel_params(mp4, env["GITHUB_REPO"]))["id"]
                 status = wait_ready(cid, tok)
@@ -362,9 +386,7 @@ def post(env, ig, dry_run):
         add_backlog(acct, mp4.stem)
     if env.get("YT_CHANNEL"):  # YouTube failures (quota, auth) are logged but never block Instagram
         try:
-            import youtube
-            vid = youtube.upload(env["YT_CHANNEL"], mp4, caption, env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
-            log(mp4.name, "youtube_posted", vid)
+            log(mp4.name, "youtube_posted", yt_upload(env, mp4, caption))
         except Exception as e:
             log(mp4.name, "youtube_error", e)
             add_backlog("youtube", mp4.stem)

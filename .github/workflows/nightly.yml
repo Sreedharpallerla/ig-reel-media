@@ -39,8 +39,10 @@ jobs:
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           YT_TOKEN: ${{ secrets.YT_TOKEN }}
+          ZERNIO_API_KEY: ${{ secrets.ZERNIO_API_KEY }}
         run: |
-          printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
+          # With ZERNIO_API_KEY set, YouTube uploads go through Zernio; empty falls back to the YouTube API.
+          printf 'IG_TOKEN=%s\nZERNIO_API_KEY=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" "$ZERNIO_API_KEY" > .env
           cat > .env.cloud <<'EOF'
           IG_USER_ID=17841471857992481
           ALSO_IG_USER_IDS=17841458073327980
@@ -48,6 +50,7 @@ jobs:
           BACKLOG=backlog.txt
           CLIPS_DIR=clips
           YT_CHANNEL=TheUnknownFeed2026
+          ZERNIO_YT_ACCOUNT=6b2365f12edd2e5d01ca93b7
           GITHUB_RELEASE=Sreedharpallerla/Clippers:review
           POSTED_LIST=posted.txt
           EOF
