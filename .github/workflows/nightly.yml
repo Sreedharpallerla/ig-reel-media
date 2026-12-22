@@ -37,11 +37,9 @@ jobs:
       - name: Write config from secrets
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
-          IG_TOKEN_REEL2025: ${{ secrets.IG_TOKEN_REEL2025 }}   # theunknownreel2025's token from its own Meta app
           YT_TOKEN: ${{ secrets.YT_TOKEN }}
         run: |
           printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
-          [ -n "$IG_TOKEN_REEL2025" ] && printf 'IG_TOKEN_17841458073327980=%s\n' "$IG_TOKEN_REEL2025" >> .env || true
           cat > .env.cloud <<'EOF'
           IG_USER_ID=17841471857992481
           ALSO_IG_USER_IDS=17841458073327980
