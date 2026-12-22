@@ -5,7 +5,9 @@
 name: nightly-reels
 on:
   schedule:
-    - cron: "30 15 * * *"   # 15:30 UTC = 9:00pm IST (GitHub may start it a few minutes late)
+    # Four 2-hour windows a day: 9am, 1pm, 5pm and 9pm IST (03:30/07:30/11:30/15:30 UTC). GitHub may start late;
+    # if a window is still running, the next one waits for it.
+    - cron: "30 3,7,11,15 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
