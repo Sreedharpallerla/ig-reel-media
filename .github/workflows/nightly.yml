@@ -43,8 +43,8 @@ jobs:
           printf 'IG_TOKEN=%s\nGITHUB_REPO=Sreedharpallerla/ig-reel-media\n' "$IG_TOKEN" > .env
           [ -n "$IG_TOKEN_FEED2026" ] && printf 'IG_TOKEN_17841471857992481=%s\n' "$IG_TOKEN_FEED2026" >> .env || true
           cat > .env.cloud <<'EOF'
-          IG_USER_ID=17841458073327980
-          ALSO_IG_USER_IDS=17841471857992481
+          IG_USER_ID=17841471857992481
+          ALSO_IG_USER_IDS=17841458073327980
           BACKLOG=backlog.txt
           CLIPS_DIR=clips
           YT_CHANNEL=TheUnknownFeed2026
