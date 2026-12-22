@@ -7,7 +7,9 @@ Credentials: .env holds shared values (IG_TOKEN, GITHUB_REPO); .env.<account> ho
 (IG_USER_ID, CLIPS_DIR, optionally its own IG_TOKEN) and overrides .env.
 Optional YT_CHANNEL=<name> in .env.<account> also uploads each posted clip to that YouTube channel (see youtube.py);
 YT_MADE_FOR_KIDS=true declares the uploads as made for kids.
-Optional ALSO_IG_USER_IDS=id1,id2 also posts each clip to those Instagram accounts (same token must cover them).
+Optional ALSO_IG_USER_IDS=id1,id2 also posts each clip to those Instagram accounts. They use IG_TOKEN unless
+IG_TOKEN_<id>=... gives that account its own token (e.g. an Instagram Login IGAA token).
+shortcut: an IG_TOKEN_<id> Instagram Login token is not auto-refreshed (60-day life); regenerate it before then.
 Optional GITHUB_RELEASE=owner/repo:tag pulls that release's clips into CLIPS_DIR each run and, only once
 every clip in the release has posted to Instagram, deletes all of the release's files.
 
@@ -47,8 +49,26 @@ def read_env(path):
     return env
 
 
+ACCOUNT_TOKENS = {}  # IG account ID -> its own token, from IG_TOKEN_<id> lines; others use TOKEN
+
+
 def scrub(s):
-    return str(s).replace(TOKEN, "<token>") if TOKEN else str(s)
+    s = str(s)
+    for t in [TOKEN, *ACCOUNT_TOKENS.values()]:
+        if t:
+            s = s.replace(t, "<token>")
+    return s
+
+
+def token_for(ig):
+    return ACCOUNT_TOKENS.get(ig, TOKEN)
+
+
+def api_base(token):
+    """Instagram Login tokens (IG...) use graph.instagram.com; Unified/Facebook Login tokens graph.facebook.com."""
+    if token == TOKEN:
+        return API
+    return f"https://{'graph.instagram.com' if token.startswith('IG') else 'graph.facebook.com'}/{VERSION}"
 
 
 def log(clip, status, detail=""):
@@ -61,12 +81,14 @@ def log(clip, status, detail=""):
     print(clip, status, detail)
 
 
-def api(method, path, **params):
-    """Graph call with the token in the Authorization header, never in the URL."""
+def api(method, path, _token=None, **params):
+    """Graph call with the token in the Authorization header, never in the URL.
+    _token: another account's own token (default: the main TOKEN)."""
+    token = _token or TOKEN
     data = urllib.parse.urlencode(params)
-    url = f"{API}/{path}" + (f"?{data}" if method != "POST" and data else "")
+    url = f"{api_base(token)}/{path}" + (f"?{data}" if method != "POST" and data else "")
     req = urllib.request.Request(url, data=data.encode() if method == "POST" else None, method=method,
-                                 headers={"Authorization": f"Bearer {TOKEN}"})
+                                 headers={"Authorization": f"Bearer {token}"})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.load(r)
@@ -190,11 +212,11 @@ def move(mp4, sub):
             shutil.move(str(f), str(dest / f.name))
 
 
-def wait_ready(container):
+def wait_ready(container, token=None):
     """Poll a container until Instagram finishes processing; returns FINISHED, ERROR or EXPIRED."""
     for _ in range(30):  # up to ~10 minutes of processing
         time.sleep(20)
-        code = api("GET", container, fields="status_code,status").get("status_code")
+        code = api("GET", container, _token=token, fields="status_code,status").get("status_code")
         if code in ("FINISHED", "ERROR", "EXPIRED"):
             return code
     raise RuntimeError("processing timed out")
@@ -257,7 +279,8 @@ def do_backlog(env, clips_dir, release):
             continue
         try:
             if target != "youtube":
-                api("GET", target, fields="id")  # cheap check that the account is reachable before downloading
+                tok = token_for(target)
+                api("GET", target, _token=tok, fields="id")  # cheap check that the account is reachable before downloading
             mp4 = fetch_clip(stem, clips_dir, release)
             if target == "youtube":
                 import youtube
@@ -265,11 +288,11 @@ def do_backlog(env, clips_dir, release):
                                       env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
                 log(mp4.name, "youtube_posted", done)
             else:
-                cid = api("POST", f"{target}/media", **reel_params(mp4, env["GITHUB_REPO"]))["id"]
-                status = wait_ready(cid)
+                cid = api("POST", f"{target}/media", _token=tok, **reel_params(mp4, env["GITHUB_REPO"]))["id"]
+                status = wait_ready(cid, tok)
                 if status != "FINISHED":
                     raise RuntimeError(f"processing {status}")
-                log(mp4.name, f"posted@{target}", api("POST", f"{target}/media_publish", creation_id=cid)["id"])
+                log(mp4.name, f"posted@{target}", api("POST", f"{target}/media_publish", _token=tok, creation_id=cid)["id"])
         except Exception as e:
             log(f"{stem}.mp4", f"backlog_error@{target}", e)
             blocked.add(target)
@@ -307,7 +330,7 @@ def post(env, ig, dry_run):
         extra = {}
         for other in filter(None, (s.strip() for s in env.get("ALSO_IG_USER_IDS", "").split(","))):
             try:
-                extra[other] = api("POST", f"{other}/media", **params)["id"]
+                extra[other] = api("POST", f"{other}/media", _token=token_for(other), **params)["id"]
             except RuntimeError as e:
                 log(mp4.name, f"error@{other}", e)
                 add_backlog(other, mp4.stem)
@@ -323,10 +346,11 @@ def post(env, ig, dry_run):
     log(mp4.name, "posted", media_id)
     for other, cid in extra.items():  # failures on extra accounts are logged and never block the main one
         try:
-            status = wait_ready(cid)
+            status = wait_ready(cid, token_for(other))
             if status != "FINISHED":
                 raise RuntimeError(f"processing {status}")
-            log(mp4.name, f"posted@{other}", api("POST", f"{other}/media_publish", creation_id=cid)["id"])
+            log(mp4.name, f"posted@{other}",
+                api("POST", f"{other}/media_publish", _token=token_for(other), creation_id=cid)["id"])
         except Exception as e:
             log(mp4.name, f"error@{other}", e)
             add_backlog(other, mp4.stem)
@@ -368,6 +392,7 @@ def main():
     acct = read_env(acct_file)
     env = {**read_env(HERE / ".env"), **acct}
     TOKEN, ig = env["IG_TOKEN"], env["IG_USER_ID"]
+    ACCOUNT_TOKENS.update({k[len("IG_TOKEN_"):]: v for k, v in env.items() if k.startswith("IG_TOKEN_") and v})
     instagram_login = TOKEN.startswith("IG")
     API = f"https://{env.get('IG_API_HOST') or ('graph.instagram.com' if instagram_login else 'graph.facebook.com')}/{VERSION}"
     LOG = HERE / f"post_log.{a.account}.csv"
@@ -385,6 +410,14 @@ def main():
             perms = api("GET", "me/permissions")["data"]
             show({"granted": [q["permission"] for q in perms if q["status"] == "granted"]})
         show({"publishing_limit": api("GET", f"{ig}/content_publishing_limit", fields="quota_usage,config")})
+        for other in filter(None, (s.strip() for s in env.get("ALSO_IG_USER_IDS", "").split(","))):
+            tok = token_for(other)
+            try:
+                show({"also": other, "own_token": other in ACCOUNT_TOKENS, "host": api_base(tok),
+                      "profile": api("GET", other, _token=tok, fields="id,username"),
+                      "publishing_limit": api("GET", f"{other}/content_publishing_limit", _token=tok, fields="quota_usage")})
+            except RuntimeError as e:
+                show({"also": other, "own_token": other in ACCOUNT_TOKENS, "error": str(e)})
     elif c == "posts":
         show(api("GET", f"{ig}/media", fields="id,caption,media_product_type,timestamp,permalink,like_count,comments_count", limit=25))
     elif c == "insights":
