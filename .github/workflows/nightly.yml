@@ -72,7 +72,7 @@ jobs:
             [ "$slot" -gt "$now" ] && sleep $((slot - now))
             python post_reel.py --account cloud || true
             if ! git diff --quiet posted.txt backlog.txt; then
-              git commit -qm "$(grep -E ',(posted|youtube_posted)' post_log.cloud.csv | tail -1 | cut -d, -f2,3)" posted.txt backlog.txt && git push -q origin HEAD:main
+              git commit -qm "$(grep -E ',(posted|youtube_posted)' post_log.cloud.csv | tail -1 | cut -d, -f2,3)" posted.txt backlog.txt && git pull -q --rebase origin main && git push -q origin HEAD:main
             fi
             if tail -1 post_log.cloud.csv | grep -q queue_empty; then break; fi
           done
