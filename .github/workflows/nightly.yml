@@ -45,6 +45,7 @@ jobs:
           cat > .env.cloud <<'EOF'
           IG_USER_ID=17841471857992481
           ALSO_IG_USER_IDS=17841458073327980
+          # Both accounts are equal: each clip goes to every reachable account, the rest catch up later.
           BACKLOG=backlog.txt
           CLIPS_DIR=clips
           YT_CHANNEL=TheUnknownFeed2026

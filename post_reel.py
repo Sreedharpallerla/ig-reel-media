@@ -323,37 +323,43 @@ def post(env, ig, dry_run):
     if dry_run:
         print(f"next: {mp4.name}\ncover: {cover.exists()}\ncaption:\n{caption}")
         return
+    # All accounts are equal: post to every reachable one; any that misses goes on the backlog.
+    # The clip stays queued only if no account at all could take it.
+    accounts = [ig] + [s.strip() for s in env.get("ALSO_IG_USER_IDS", "").split(",") if s.strip() and s.strip() != ig]
     try:
         params = reel_params(mp4, env["GITHUB_REPO"])
-        container = api("POST", f"{ig}/media", **params)["id"]
-        # Extra accounts get the same reel; their containers process alongside the main one.
-        extra = {}
-        for other in filter(None, (s.strip() for s in env.get("ALSO_IG_USER_IDS", "").split(","))):
-            try:
-                extra[other] = api("POST", f"{other}/media", _token=token_for(other), **params)["id"]
-            except RuntimeError as e:
-                log(mp4.name, f"error@{other}", e)
-                add_backlog(other, mp4.stem)
-        status = wait_ready(container)
-        if status != "FINISHED":
-            log(mp4.name, "rejected", status)
-            move(mp4, "failed")  # Instagram rejected this clip; skip it so the queue keeps moving
-            sys.exit(1)
-        media_id = api("POST", f"{ig}/media_publish", creation_id=container)["id"]
     except Exception as e:
-        log(mp4.name, "error", e)  # token/network/GitHub problem: leave the clip queued for the next run
+        log(mp4.name, "error", e)  # GitHub problem: leave the clip queued for the next run
         sys.exit(1)
-    log(mp4.name, "posted", media_id)
-    for other, cid in extra.items():  # failures on extra accounts are logged and never block the main one
+    containers, missed, rejected = {}, [], 0
+    for acct in accounts:
         try:
-            status = wait_ready(cid, token_for(other))
+            containers[acct] = api("POST", f"{acct}/media", _token=token_for(acct), **params)["id"]
+        except RuntimeError as e:
+            log(mp4.name, f"error@{acct}", e)
+            missed.append(acct)
+    posted_any = False
+    for acct, cid in containers.items():
+        try:
+            status = wait_ready(cid, token_for(acct))
             if status != "FINISHED":
+                rejected += 1
                 raise RuntimeError(f"processing {status}")
-            log(mp4.name, f"posted@{other}",
-                api("POST", f"{other}/media_publish", _token=token_for(other), creation_id=cid)["id"])
+            media_id = api("POST", f"{acct}/media_publish", _token=token_for(acct), creation_id=cid)["id"]
+            log(mp4.name, "posted" if acct == ig else f"posted@{acct}", media_id)
+            posted_any = True
         except Exception as e:
-            log(mp4.name, f"error@{other}", e)
-            add_backlog(other, mp4.stem)
+            log(mp4.name, f"error@{acct}", e)
+            missed.append(acct)
+    if not posted_any:
+        if containers and rejected == len(containers):
+            log(mp4.name, "rejected", "Instagram could not process this clip")
+            move(mp4, "failed")  # skip it so the queue keeps moving
+        else:
+            log(mp4.name, "error", "no Instagram account could take it; stays queued")
+        sys.exit(1)
+    for acct in missed:
+        add_backlog(acct, mp4.stem)
     if env.get("YT_CHANNEL"):  # YouTube failures (quota, auth) are logged but never block Instagram
         try:
             import youtube
