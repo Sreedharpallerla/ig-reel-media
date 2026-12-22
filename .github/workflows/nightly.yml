@@ -1,4 +1,5 @@
-# Nightly reel posting in the cloud: one clip every 2.5 minutes for 2 hours from 9pm IST,
+# Nightly reel posting in the cloud: one post every 20 minutes for 2 hours from 9pm IST (slower pace after
+# both Instagram accounts lost API access following fast bursts),
 # to theunknownreel2025, theunknownfeed2026 and YouTube. Anything a destination misses (YouTube's daily limit,
 # theunknownfeed2026 while it is unlinked from the Meta token) goes to backlog.txt and is posted first next time. posted.txt remembers what has gone out.
 name: nightly-reels
@@ -58,14 +59,14 @@ jobs:
           python youtube.py check TheUnknownFeed2026
           python post_reel.py --account cloud post --dry-run
 
-      - name: Post every 2.5 minutes for 2 hours
+      - name: Post every 20 minutes for 2 hours
         if: github.event_name == 'schedule' || !inputs.dry_run
         run: |
           git config user.name reel-bot
           git config user.email reel-bot@users.noreply.github.com
           start=$(date +%s)
-          for i in $(seq 0 48); do
-            now=$(date +%s); slot=$((start + i * 150))
+          for i in $(seq 0 6); do   # 7 slots: 9:00, 9:20 ... 11:00pm
+            now=$(date +%s); slot=$((start + i * 1200))
             [ "$slot" -gt "$now" ] && sleep $((slot - now))
             python post_reel.py --account cloud || true
             if ! git diff --quiet posted.txt backlog.txt; then
