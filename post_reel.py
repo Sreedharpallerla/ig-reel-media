@@ -10,6 +10,7 @@ YT_MADE_FOR_KIDS=true declares the uploads as made for kids.
 Optional ALSO_IG_USER_IDS=id1,id2 also posts each clip to those Instagram accounts. They use IG_TOKEN unless
 IG_TOKEN_<id>=... gives that account its own token (e.g. an Instagram Login IGAA token).
 shortcut: an IG_TOKEN_<id> Instagram Login token is not auto-refreshed (60-day life); regenerate it before then.
+Optional ZERNIO_ACCOUNTS=<ig id>:<zernio account id>,... posts to those accounts through Zernio (ZERNIO_API_KEY in .env).
 Optional GITHUB_RELEASE=owner/repo:tag pulls that release's clips into CLIPS_DIR each run and, only once
 every clip in the release has posted to Instagram, deletes all of the release's files.
 
@@ -36,6 +37,8 @@ TOKEN = ""  # set in main; scrubbed from anything logged or printed
 API = ""
 LOG = HERE / "post_log.csv"
 POSTED_LIST = None  # set from POSTED_LIST in the env file; the cloud run keeps its memory of posted clips there
+ZERNIO_KEY = ""
+ZERNIO_ACCOUNTS = {}  # IG account ID -> Zernio account ID, from ZERNIO_ACCOUNTS; these never use a Meta token
 BACKLOG = None  # set from BACKLOG in the env file: missed posts to retry first
 
 
@@ -54,7 +57,7 @@ ACCOUNT_TOKENS = {}  # IG account ID -> its own token, from IG_TOKEN_<id> lines;
 
 def scrub(s):
     s = str(s)
-    for t in [TOKEN, *ACCOUNT_TOKENS.values()]:
+    for t in [TOKEN, ZERNIO_KEY, *ACCOUNT_TOKENS.values()]:
         if t:
             s = s.replace(t, "<token>")
     return s
@@ -223,30 +226,47 @@ def wait_ready(container, token=None):
 
 
 def yt_upload(env, mp4, caption):
-    """YouTube upload: through Zernio when ZERNIO_API_KEY is set, else the YouTube API directly (youtube.py)."""
-    key = env.get("ZERNIO_API_KEY")
-    if not key:
-        import youtube
-        return youtube.upload(env["YT_CHANNEL"], mp4, caption, env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
-    cover = mp4.with_suffix(".jpg")
-    urls = host([mp4] + ([cover] if cover.exists() else []), env["GITHUB_REPO"])
-    media = {"type": "video", "url": urls[0], **({"thumbnail": urls[1]} if len(urls) > 1 else {})}
-    body = {"content": caption[:5000], "mediaItems": [media], "publishNow": True,
-            "platforms": [{"platform": "youtube", "accountId": env["ZERNIO_YT_ACCOUNT"],
-                           "platformSpecificData": {"title": caption.splitlines()[0][:100] if caption else mp4.stem,
-                                                    "visibility": "public",
-                                                    "madeForKids": env.get("YT_MADE_FOR_KIDS", "").lower() == "true"}}]}
-    req = urllib.request.Request("https://zernio.com/api/v1/posts", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    import youtube
+    return youtube.upload(env["YT_CHANNEL"], mp4, caption, env.get("YT_MADE_FOR_KIDS", "").lower() == "true")
+
+
+def zernio(method, path, body=None):
+    if not ZERNIO_KEY:
+        raise RuntimeError("ZERNIO_API_KEY is not set")
+    req = urllib.request.Request(f"https://zernio.com/api/v1/{path}", method=method,
+                                 data=json.dumps(body).encode() if body else None,
+                                 headers={"Authorization": f"Bearer {ZERNIO_KEY}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=900) as r:  # publishNow uploads during the request
-            post = json.load(r)["post"]
+        with urllib.request.urlopen(req, timeout=600) as r:  # publishNow publishes during the request
+            return json.load(r)["post"]
     except urllib.error.HTTPError as e:
-        raise RuntimeError(f"zernio {e.code} {e.read().decode(errors='replace')[:500]}".replace(key, "<key>")) from None
-    p = post["platforms"][0]
-    if p.get("status") != "published":
-        raise RuntimeError(f"zernio {p.get('status')}: {p.get('errorCategory')} {p.get('errorMessage')}")
-    return p.get("platformPostUrl") or post.get("_id")
+        text = e.read().decode(errors="replace")
+        if e.code == 409:  # an earlier try got through (e.g. the connection dropped): use that post's result
+            try:
+                existing = json.loads(text)["details"]["existingPostId"]
+            except (ValueError, KeyError, TypeError):
+                existing = None
+            if existing:
+                return zernio("GET", f"posts/{existing}")
+        raise RuntimeError(scrub(f"zernio {e.code} {text[:500]}")) from None
+
+
+def zernio_reel(ig, params):
+    """Publish an already hosted reel (reel_params) to an Instagram account connected in Zernio."""
+    target = {"platform": "instagram", "accountId": ZERNIO_ACCOUNTS[ig], "platformSpecificData": {"shareToFeed": True}}
+    if "cover_url" in params:
+        target["platformSpecificData"]["instagramThumbnail"] = params["cover_url"]
+    post = zernio("POST", "posts", {"content": params["caption"], "publishNow": True, "platforms": [target],
+                                    "mediaItems": [{"type": "video", "url": params["video_url"]}]})
+    for _ in range(30):  # normally finished already; else wait, as the hosted file must stay up until then
+        p = post["platforms"][0]
+        if p.get("status") == "published":
+            return p.get("platformPostUrl") or post["_id"]
+        if p.get("status") in ("failed", "cancelled"):
+            break
+        time.sleep(20)
+        post = zernio("GET", f"posts/{post['_id']}")
+    raise RuntimeError(scrub(f"zernio {p.get('status')}: {p.get('errorCategory')} {p.get('errorMessage')}"))
 
 
 def clip_caption(mp4):
@@ -305,12 +325,17 @@ def do_backlog(env, clips_dir, release):
         if target in blocked:
             continue
         try:
-            if target != "youtube":
+            if target in ZERNIO_ACCOUNTS:
+                if not ZERNIO_KEY:
+                    raise RuntimeError("ZERNIO_API_KEY is not set")
+            elif target != "youtube":
                 tok = token_for(target)
                 api("GET", target, _token=tok, fields="id")  # cheap check that the account is reachable before downloading
             mp4 = fetch_clip(stem, clips_dir, release)
             if target == "youtube":
                 log(mp4.name, "youtube_posted", yt_upload(env, mp4, clip_caption(mp4)))
+            elif target in ZERNIO_ACCOUNTS:
+                log(mp4.name, f"posted@{target}", zernio_reel(target, reel_params(mp4, env["GITHUB_REPO"])))
             else:
                 cid = api("POST", f"{target}/media", _token=tok, **reel_params(mp4, env["GITHUB_REPO"]))["id"]
                 status = wait_ready(cid, tok)
@@ -357,6 +382,8 @@ def post(env, ig, dry_run):
         sys.exit(1)
     containers, missed, rejected = {}, [], 0
     for acct in accounts:
+        if acct in ZERNIO_ACCOUNTS:
+            continue
         try:
             containers[acct] = api("POST", f"{acct}/media", _token=token_for(acct), **params)["id"]
         except RuntimeError as e:
@@ -371,6 +398,13 @@ def post(env, ig, dry_run):
                 raise RuntimeError(f"processing {status}")
             media_id = api("POST", f"{acct}/media_publish", _token=token_for(acct), creation_id=cid)["id"]
             log(mp4.name, "posted" if acct == ig else f"posted@{acct}", media_id)
+            posted_any = True
+        except Exception as e:
+            log(mp4.name, f"error@{acct}", e)
+            missed.append(acct)
+    for acct in (x for x in accounts if x in ZERNIO_ACCOUNTS):
+        try:
+            log(mp4.name, f"posted@{acct}", zernio_reel(acct, params))
             posted_any = True
         except Exception as e:
             log(mp4.name, f"error@{acct}", e)
@@ -406,7 +440,7 @@ def show(obj):
 
 
 def main():
-    global TOKEN, API, LOG, POSTED_LIST, BACKLOG
+    global TOKEN, API, LOG, POSTED_LIST, BACKLOG, ZERNIO_KEY
     p = argparse.ArgumentParser()
     p.add_argument("--account", required=True, help="name of the .env.<account> file")
     p.add_argument("command", nargs="?", default="post")
@@ -421,6 +455,8 @@ def main():
     env = {**read_env(HERE / ".env"), **acct}
     TOKEN, ig = env["IG_TOKEN"], env["IG_USER_ID"]
     ACCOUNT_TOKENS.update({k[len("IG_TOKEN_"):]: v for k, v in env.items() if k.startswith("IG_TOKEN_") and v})
+    ZERNIO_KEY = env.get("ZERNIO_API_KEY", "")
+    ZERNIO_ACCOUNTS.update(x.strip().split(":") for x in env.get("ZERNIO_ACCOUNTS", "").split(",") if x.strip())
     instagram_login = TOKEN.startswith("IG")
     API = f"https://{env.get('IG_API_HOST') or ('graph.instagram.com' if instagram_login else 'graph.facebook.com')}/{VERSION}"
     LOG = HERE / f"post_log.{a.account}.csv"
@@ -439,6 +475,9 @@ def main():
             show({"granted": [q["permission"] for q in perms if q["status"] == "granted"]})
         show({"publishing_limit": api("GET", f"{ig}/content_publishing_limit", fields="quota_usage,config")})
         for other in filter(None, (s.strip() for s in env.get("ALSO_IG_USER_IDS", "").split(","))):
+            if other in ZERNIO_ACCOUNTS:
+                show({"also": other, "via": "zernio", "key_set": bool(ZERNIO_KEY)})
+                continue
             tok = token_for(other)
             try:
                 show({"also": other, "own_token": other in ACCOUNT_TOKENS, "host": api_base(tok),
