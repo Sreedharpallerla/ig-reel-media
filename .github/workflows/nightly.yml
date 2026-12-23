@@ -4,9 +4,10 @@
 name: nightly-reels
 on:
   schedule:
-    # One window a day: 5:00-9:00pm IST (11:30-15:30 UTC), a post every 5 minutes. GitHub may start late;
-    # the window still ends at 9pm.
-    - cron: "30 11 * * *"
+    # One window a day: 5:00-9:00pm IST (11:30-15:30 UTC), a post every 5 minutes. GitHub starts scheduled runs
+    # hours late or not at all, so it is asked hourly from 11:37am to 7:37pm IST: early runs wait for 5pm (job
+    # "wait"), and only one run posts at a time (concurrency on job "post"), so extra runs never double-post.
+    - cron: "7 6-14 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -17,11 +18,28 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: nightly-reels
-
 jobs:
+  wait:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    outputs:
+      go: ${{ steps.window.outputs.go }}
+    steps:
+      - name: Wait for 5pm IST
+        id: window
+        run: |
+          now=$(date +%s); open=$(date -u -d "today 11:30" +%s); close=$(date -u -d "today 15:30" +%s)
+          # Past 9pm, or too early to wait within GitHub's 6-hour job limit: leave it to another run.
+          if [ "$now" -ge "$close" ] || [ $((open - now)) -gt 20700 ]; then echo "outside the window"; exit 0; fi
+          if [ "$now" -lt "$open" ]; then sleep $((open - now)); fi
+          echo "go=yes" >> "$GITHUB_OUTPUT"
+
   post:
+    needs: wait
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.wait.outputs.go == 'yes') }}
+    concurrency:
+      group: nightly-reels
     runs-on: ubuntu-latest
     timeout-minutes: 270
     env:
