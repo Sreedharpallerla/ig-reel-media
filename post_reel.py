@@ -11,8 +11,8 @@ Optional ALSO_IG_USER_IDS=id1,id2 also posts each clip to those Instagram accoun
 IG_TOKEN_<id>=... gives that account its own token (e.g. an Instagram Login IGAA token).
 shortcut: an IG_TOKEN_<id> Instagram Login token is not auto-refreshed (60-day life); regenerate it before then.
 Optional ZERNIO_ACCOUNTS=<ig id>:<zernio account id>,... posts to those accounts through Zernio (ZERNIO_API_KEY in .env).
-Optional GITHUB_RELEASE=owner/repo:tag pulls that release's clips into CLIPS_DIR each run and, only once
-every clip in the release has posted to Instagram, deletes all of the release's files.
+Optional GITHUB_RELEASE=owner/repo:tag pulls that release's clips into CLIPS_DIR each run and permanently deletes
+a clip's files from the release once it has posted to every destination (needs BACKLOG).
 
 Usage: python post_reel.py --account NAME [command]
   post (default)      post the next clip from CLIPS_DIR (clipN.mp4 + clipN.txt caption + optional clipN.jpg cover)
@@ -194,16 +194,25 @@ def sync_release(release, clips_dir):
 
 
 def cleanup_release(release, clips_dir):
-    """Once every clip in the release has posted, delete all its files (local copies stay in posted/).
-    A failed clip keeps the whole release in place."""
+    """Permanently delete the release files of each clip that has reached every destination: recorded as posted
+    and not waiting in the backlog. Unposted, failed and waiting clips stay, as does any non-clip file (e.g. code)."""
+    if not (BACKLOG and BACKLOG.exists()):
+        return  # without the backlog there is no record of what a destination missed
     repo, tag, names = release_assets(release)
-    names = [n for n in names if Path(n).suffix in CLIP_EXTS]  # only clip files; any other asset (e.g. code) is never deleted
-    posted = posted_stems(clips_dir)
-    if not names or read_backlog() or any(Path(n).stem not in posted for n in names):
-        return  # the backlog still needs the release's files
+    done = posted_stems(clips_dir) - {stem for _, stem in read_backlog()}
+    names = [n for n in names if Path(n).suffix in CLIP_EXTS and Path(n).stem in done]
     for n in names:
         gh("release", "delete-asset", tag, n, "-R", repo, "-y")
-    log("-", "release_emptied", f"all {len(names)} files posted; deleted from {release}")
+    if names:
+        log("-", "release_cleaned", f"{len(names)} files of {len({Path(n).stem for n in names})} fully posted clips deleted from {release}")
+
+
+def try_cleanup(release, clips_dir):
+    if release:
+        try:
+            cleanup_release(release, clips_dir)
+        except Exception as e:
+            log("-", "release_delete_error", e)  # retried after the next post
 
 
 def move(mp4, sub):
@@ -362,6 +371,7 @@ def post(env, ig, dry_run):
     if dry_run and read_backlog():
         print(f"backlog first ({len(read_backlog())} items), next: {' '.join(read_backlog()[0])}")
     if not dry_run and do_backlog(env, clips_dir, release):
+        try_cleanup(release, clips_dir)
         return
     mp4 = next_clip(clips_dir)
     if not mp4:
@@ -428,11 +438,7 @@ def post(env, ig, dry_run):
     if POSTED_LIST:
         with POSTED_LIST.open("a", encoding="utf-8") as f:
             f.write(mp4.stem + "\n")
-    if release:
-        try:
-            cleanup_release(release, clips_dir)
-        except Exception as e:
-            log(mp4.name, "release_delete_error", e)
+    try_cleanup(release, clips_dir)
 
 
 def show(obj):
