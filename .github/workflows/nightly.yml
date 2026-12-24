@@ -73,7 +73,10 @@ jobs:
           YT_CHANNEL=TheUnknownFeed2026
           # theunknownreel2025 posts through Zernio, theunknownfeed2026 with IG_TOKEN, YouTube with YT_TOKEN.
           ZERNIO_ACCOUNTS=17841458073327980:6b2a713eaf764ddea675e3d3
-          GITHUB_RELEASE=Sreedharpallerla/Clippers:review
+          # Newest dated release (review-YYYY-MM-DD) that still has clips to post.
+          GITHUB_RELEASE=Sreedharpallerla/Clippers:review-*
+          # Copyrighted TV series (Marvel/Disney), not public domain: never posted.
+          SKIP_CAPTION=spider-mantheanimatedseries
           POSTED_LIST=posted.txt
           EOF
           printf '%s' "$YT_TOKEN" > yt_token.TheUnknownFeed2026.json

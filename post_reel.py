@@ -12,7 +12,8 @@ IG_TOKEN_<id>=... gives that account its own token (e.g. an Instagram Login IGAA
 shortcut: an IG_TOKEN_<id> Instagram Login token is not auto-refreshed (60-day life); regenerate it before then.
 Optional ZERNIO_ACCOUNTS=<ig id>:<zernio account id>,... posts to those accounts through Zernio (ZERNIO_API_KEY in .env).
 Optional GITHUB_RELEASE=owner/repo:tag pulls that release's clips into CLIPS_DIR each run and permanently deletes
-a clip's files from the release once it has posted to every destination (needs BACKLOG).
+a clip's files from the release once it has posted to every destination (needs BACKLOG). A tag of review-* uses the
+dated releases review-YYYY-MM-DD, newest first. SKIP_CAPTION=text leaves out clips whose caption file contains it.
 
 Usage: python post_reel.py --account NAME [command]
   post (default)      post the next clip from CLIPS_DIR (clipN.mp4 + clipN.txt caption + optional clipN.jpg cover)
@@ -169,6 +170,17 @@ def gh(*args):
     return r.stdout
 
 
+def releases(release, old=False):
+    """owner/repo:tag as is; owner/repo:review-* means every dated review-YYYY-MM-DD release, newest first.
+    old=True adds the undated one (review), whose clips may still be waiting in the backlog."""
+    repo, tag = release.split(":")
+    if not tag.endswith("*"):
+        return [release]
+    tags = [t["tagName"] for t in json.loads(gh("release", "list", "-R", repo, "-L", "200", "--json", "tagName"))]
+    dated = sorted((t for t in tags if re.fullmatch(re.escape(tag[:-1]) + r"\d{4}-\d\d-\d\d", t)), reverse=True)
+    return [f"{repo}:{t}" for t in dated + ([tag[:-2]] if old and tag[:-2] in tags else [])]
+
+
 def release_assets(release):
     repo, tag = release.split(":")
     return repo, tag, [a["name"] for a in json.loads(gh("release", "view", tag, "-R", repo, "--json", "assets"))["assets"]]
@@ -182,15 +194,21 @@ def posted_stems(clips_dir):
     return stems
 
 
-def sync_release(release, clips_dir):
-    """Download release clips not yet queued, posted or failed into the queue."""
+def sync_release(release, clips_dir, skip=""):
+    """Download release clips not yet queued, posted or failed into the queue. Clips whose caption file contains
+    `skip` are left out: captions come first, so their videos are never downloaded."""
     repo, tag, names = release_assets(release)
     have = {f.name for d in (clips_dir, clips_dir / "failed") if d.exists() for f in d.iterdir()}
     done = posted_stems(clips_dir)
     missing = [n for n in names if n not in have and Path(n).stem not in done]
-    if missing:
-        gh("release", "download", tag, "-R", repo, "-D", str(clips_dir), *[a for n in missing for a in ("-p", n)])
-        log("-", "synced", f"{len(missing)} files from {release}")
+    texts = [n for n in missing if n.endswith(".txt")]
+    download = lambda files: files and gh("release", "download", tag, "-R", repo, "-D", str(clips_dir), *[a for n in files for a in ("-p", n)])
+    download(texts)
+    held = {f.stem for f in clips_dir.glob("*.txt") if skip and skip in f.read_text(encoding="utf-8")}
+    rest = [n for n in missing if n not in texts and Path(n).stem not in held]
+    download(rest)
+    if texts or rest:
+        log("-", "synced", f"{len(texts) + len(rest)} files from {release}; {len(held)} clips left out")
 
 
 def cleanup_release(release, clips_dir):
@@ -210,7 +228,8 @@ def cleanup_release(release, clips_dir):
 def try_cleanup(release, clips_dir):
     if release:
         try:
-            cleanup_release(release, clips_dir)
+            for r in releases(release, old=True):
+                cleanup_release(r, clips_dir)
         except Exception as e:
             log("-", "release_delete_error", e)  # retried after the next post
 
@@ -317,10 +336,13 @@ def fetch_clip(stem, clips_dir, release):
         return local
     if not release:
         raise RuntimeError(f"{stem}: files not found")
-    repo, tag, names = release_assets(release)
-    wanted = [stem + e for e in CLIP_EXTS if stem + e in names]
-    if f"{stem}.mp4" not in wanted:
-        raise RuntimeError(f"{stem}: not in the release")
+    for r in releases(release, old=True):
+        repo, tag, names = release_assets(r)
+        wanted = [stem + e for e in CLIP_EXTS if stem + e in names]
+        if f"{stem}.mp4" in wanted:
+            break
+    else:
+        raise RuntimeError(f"{stem}: not in any release")
     dest = clips_dir / "backlog"
     dest.mkdir(parents=True, exist_ok=True)
     gh("release", "download", tag, "-R", repo, "-D", str(dest), "--clobber", *[a for n in wanted for a in ("-p", n)])
@@ -365,7 +387,10 @@ def post(env, ig, dry_run):
     release = env.get("GITHUB_RELEASE")  # owner/repo:tag
     if release:  # download only; safe in a dry run too
         try:
-            sync_release(release, clips_dir)
+            for r in releases(release):  # the newest release that still has clips to post
+                sync_release(r, clips_dir, env.get("SKIP_CAPTION", ""))
+                if next_clip(clips_dir):
+                    break
         except Exception as e:
             log("-", "sync_error", e)  # still post whatever is already queued
     if dry_run and read_backlog():
