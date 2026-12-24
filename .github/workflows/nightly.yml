@@ -14,6 +14,10 @@ on:
         description: "Only check the connection and show the next clip (posts nothing)"
         type: boolean
         default: true
+      until_9pm:
+        description: "Stop at 9pm IST like a scheduled run (used by start_cloud.ps1), instead of after 4 hours"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -88,8 +92,8 @@ jobs:
           git config user.name reel-bot
           git config user.email reel-bot@users.noreply.github.com
           start=$(date +%s)
-          # Scheduled runs stop at 9pm IST (15:30 UTC); manual runs last 4 hours.
-          if [ "${{ github.event_name }}" = "schedule" ]; then end=$(date -u -d "today 15:30" +%s); else end=$((start + 14400)); fi
+          # Scheduled and until_9pm runs stop at 9pm IST (15:30 UTC); other manual runs last 4 hours.
+          if [ "${{ github.event_name == 'schedule' || inputs.until_9pm }}" = "true" ]; then end=$(date -u -d "today 15:30" +%s); else end=$((start + 14400)); fi
           i=0
           while :; do
             slot=$((start + i * 300)); i=$((i + 1))
