@@ -171,14 +171,16 @@ def gh(*args):
 
 
 def releases(release, old=False):
-    """owner/repo:tag as is; owner/repo:review-* means every dated review-YYYY-MM-DD release, newest first.
-    old=True adds the undated one (review), whose clips may still be waiting in the backlog."""
+    """Releases to take new clips from. owner/repo:review is that one; owner/repo:review-* is every dated
+    review-YYYY-MM-DD, newest first. old=True adds the other kind, whose clips may still be in the backlog."""
     repo, tag = release.split(":")
-    if not tag.endswith("*"):
+    base, star = tag.removesuffix("-*"), tag.endswith("-*")
+    if not star and not old:
         return [release]
     tags = [t["tagName"] for t in json.loads(gh("release", "list", "-R", repo, "-L", "200", "--json", "tagName"))]
-    dated = sorted((t for t in tags if re.fullmatch(re.escape(tag[:-1]) + r"\d{4}-\d\d-\d\d", t)), reverse=True)
-    return [f"{repo}:{t}" for t in dated + ([tag[:-2]] if old and tag[:-2] in tags else [])]
+    dated = sorted((t for t in tags if re.fullmatch(re.escape(base) + r"-\d{4}-\d\d-\d\d", t)), reverse=True)
+    plain = [base] if base in tags else []
+    return [f"{repo}:{t}" for t in ((dated + (plain if old else [])) if star else plain + dated)]
 
 
 def release_assets(release):
