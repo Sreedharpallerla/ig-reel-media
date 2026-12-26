@@ -18,6 +18,10 @@ on:
         description: "Stop at 9pm IST like a scheduled run (used by start_cloud.ps1), instead of after 4 hours"
         type: boolean
         default: false
+      max_posts:
+        description: "Maximum posting cycles for manual run (0 = unlimited)"
+        type: number
+        default: 2
 
 permissions:
   contents: write
@@ -98,8 +102,16 @@ jobs:
           start=$(date +%s)
           # Scheduled and until_9pm runs stop at 9pm IST (15:30 UTC); other manual runs last 4 hours.
           if [ "${{ github.event_name == 'schedule' || inputs.until_9pm }}" = "true" ]; then end=$(date -u -d "today 15:30" +%s); else end=$((start + 14400)); fi
+          
+          max_posts="${{ inputs.max_posts || 0 }}"
+
           i=0
           while :; do
+            if [ "$max_posts" -gt 0 ] && [ "$i" -ge "$max_posts" ]; then
+              echo "Manual posting limit reached: $max_posts"
+              break
+            fi
+
             slot=$((start + i * 300)); i=$((i + 1))
             [ "$slot" -ge "$end" ] && break
             now=$(date +%s)
