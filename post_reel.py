@@ -399,9 +399,11 @@ def post(env, ig, dry_run):
             log("-", "sync_error", e)  # still post whatever is already queued
     # hold_after.txt names the last clip allowed; everything after it, missed clips too, waits until the file is removed.
     hold = HERE / "hold_after.txt"
-    if hold.exists() and (up := next_clip(clips_dir)) and natural_key(up) > natural_key(Path(hold.read_text(encoding="utf-8").strip() + ".mp4")):
-        log("-", "queue_empty", f"on hold before {up.stem}")  # queue_empty also ends the cloud run
-        return
+    if hold.exists():
+        last, up = hold.read_text(encoding="utf-8").strip(), next_clip(clips_dir)
+        if last in posted_stems(clips_dir) or (up and natural_key(up) > natural_key(Path(last + ".mp4"))):
+            log("-", "queue_empty", f"on hold after {last}")  # queue_empty also ends the cloud run
+            return
     if dry_run and read_backlog():
         print(f"backlog first ({len(read_backlog())} items), next: {' '.join(read_backlog()[0])}")
     if not dry_run and do_backlog(env, clips_dir, release):
