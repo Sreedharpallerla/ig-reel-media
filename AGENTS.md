@@ -4,7 +4,7 @@
 
 The following file is protected:
 
-- `.github/workflows/nightly-reels.yml`
+- `.github/workflows/nightly.yml`
 
 The AI agent must NEVER:
 
