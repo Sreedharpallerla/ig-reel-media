@@ -337,14 +337,14 @@ def fetch_clip(stem, clips_dir, release):
     if local.exists():
         return local
     if not release:
-        raise RuntimeError(f"{stem}: files not found")
+        raise FileNotFoundError(f"{stem}: files not found")
     for r in releases(release, old=True):
         repo, tag, names = release_assets(r)
         wanted = [stem + e for e in CLIP_EXTS if stem + e in names]
         if f"{stem}.mp4" in wanted:
             break
     else:
-        raise RuntimeError(f"{stem}: not in any release")
+        raise FileNotFoundError(f"{stem}: not in any release")
     dest = clips_dir / "backlog"
     dest.mkdir(parents=True, exist_ok=True)
     gh("release", "download", tag, "-R", repo, "-D", str(dest), "--clobber", *[a for n in wanted for a in ("-p", n)])
@@ -352,7 +352,8 @@ def fetch_clip(stem, clips_dir, release):
 
 
 def do_backlog(env, clips_dir, release):
-    """Post one backlog item; a destination that fails is skipped for the rest of this run."""
+    """Post one backlog item; a destination that fails is skipped for the rest of this run.
+    A clip whose files are gone is only skipped itself, so the ones behind it still post."""
     items, blocked = read_backlog(), set()
     for target, stem in items:
         if target in blocked:
@@ -377,7 +378,8 @@ def do_backlog(env, clips_dir, release):
                 log(mp4.name, f"posted@{target}", api("POST", f"{target}/media_publish", _token=tok, creation_id=cid)["id"])
         except Exception as e:
             log(f"{stem}.mp4", f"backlog_error@{target}", e)
-            blocked.add(target)
+            if not isinstance(e, FileNotFoundError):
+                blocked.add(target)
             continue
         write_backlog([i for i in read_backlog() if i != (target, stem)])
         return True
