@@ -532,8 +532,8 @@ def main():
         refresh_ig_token(acct_file if "IG_TOKEN" in acct else HERE / ".env", HERE / f".token_refreshed.{a.account}")
 
     c, x = a.command, a.args
-        if c == "post":
-            if a.backlog_only:
+    if c == "post":
+        if a.backlog_only:
             print("Running backlog-only mode")
 
             if not BACKLOG or not BACKLOG.is_file():
