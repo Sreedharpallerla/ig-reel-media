@@ -533,7 +533,7 @@ def main():
 
     c, x = a.command, a.args
         if c == "post":
-        if a.backlog_only:
+            if a.backlog_only:
             print("Running backlog-only mode")
 
             if not BACKLOG or not BACKLOG.is_file():
