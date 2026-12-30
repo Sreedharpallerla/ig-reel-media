@@ -11,6 +11,10 @@ on:
     - cron: "0 14 * * *"
   workflow_dispatch:
     inputs:
+      backlog_only:
+        description: "Retry only failed backlog posts without publishing new clips"
+        type: boolean
+        default: false
       dry_run:
         description: "Only check the connection and show the next clip (posts nothing)"
         type: boolean
@@ -93,7 +97,12 @@ jobs:
         run: |
           python post_reel.py --account cloud check
           python youtube.py check TheUnknownFeed2026
-          python post_reel.py --account cloud post --dry-run
+
+          if [ "${{ inputs.backlog_only }}" = "true" ]; then
+            python post_reel.py --account cloud post --backlog-only --dry-run
+          else
+            python post_reel.py --account cloud post --dry-run
+          fi
 
       - name: Post every 5 minutes until 9pm IST
         if: github.event_name == 'schedule' || !inputs.dry_run
@@ -121,7 +130,12 @@ jobs:
             [ "$slot" -ge "$end" ] && break
             now=$(date +%s)
             [ "$slot" -gt "$now" ] && sleep $((slot - now))
-            python post_reel.py --account cloud || true
+            if [ "${{ inputs.backlog_only }}" = "true" ]; then
+              echo "Running backlog-only mode"
+              python post_reel.py --account cloud post --backlog-only
+            else
+              python post_reel.py --account cloud || true
+            fi
             if ! git diff --quiet posted.txt backlog.txt; then
               git commit -qm "$(grep -E ',(posted|youtube_posted)' post_log.cloud.csv | tail -1 | cut -d, -f2,3)" posted.txt backlog.txt && git pull -q --rebase origin main && git push -q origin HEAD:main
             fi
