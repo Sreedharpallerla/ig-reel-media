@@ -43,7 +43,7 @@ ZERNIO_KEY = ""
 ZERNIO_ACCOUNTS = {}  # IG account ID -> Zernio account ID, from ZERNIO_ACCOUNTS; these never use a Meta token
 ZERNIO_YT = {"TheUnknownFeed2026": "6b2365f12edd2e5d01ca93b7"}  # YT_CHANNEL -> Zernio account ID; others use youtube.py
 # In the caption's Source line. 1994 TV series (Marvel/Disney), no permission to repost: never posted anywhere.
-BLOCKED = "spider-mantheanimatedseries"
+# BLOCKED = "spider-mantheanimatedseries"
 BACKLOG = None  # set from BACKLOG in the env file: missed posts to retry first
 
 
