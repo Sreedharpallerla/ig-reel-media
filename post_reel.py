@@ -511,6 +511,7 @@ def main():
     p.add_argument("command", nargs="?", default="post")
     p.add_argument("args", nargs="*")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--backlog-only", action="store_true")
     a = p.parse_args()
 
     acct_file = HERE / f".env.{a.account}"
@@ -531,7 +532,36 @@ def main():
         refresh_ig_token(acct_file if "IG_TOKEN" in acct else HERE / ".env", HERE / f".token_refreshed.{a.account}")
 
     c, x = a.command, a.args
-    if c == "post":
+        if c == "post":
+        if a.backlog_only:
+            print("Running backlog-only mode")
+
+            if not BACKLOG or not BACKLOG.is_file():
+                sys.exit("Backlog file missing. Stopping.")
+
+            items = read_backlog()
+
+            if a.dry_run:
+                print(f"Pending backlog: {len(items)}")
+                for target, stem in items:
+                    print(f"{target} -> {stem}")
+                return
+
+            if items:
+                success = do_backlog(
+                    env,
+                    Path(env["CLIPS_DIR"]),
+                    env.get("GITHUB_RELEASE")
+                )
+
+                if not success:
+                    sys.exit("Backlog retry failed. Stopping.")
+
+            if not read_backlog():
+                log("-", "queue_empty", "Backlog completed")
+
+            return
+
         post(env, ig, a.dry_run)
     elif c == "check":
         show({"host": API, "profile": api("GET", ig, fields="id,username,media_count")})
